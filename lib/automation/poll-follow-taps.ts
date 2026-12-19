@@ -34,6 +34,8 @@ const TYPED_CONFIRMATIONS = [
   // Answers to "are you following?"
   "yes",
   "yes i am",
+  "yes i'm following",
+  "yes im following",
   "yep",
   "yeah",
   "yea",
