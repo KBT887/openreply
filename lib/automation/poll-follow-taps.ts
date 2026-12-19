@@ -31,6 +31,14 @@ const MAX_REPLY_AGE_MS = 20 * 60_000;
 
 // Typed replies that mean "I followed", for people who answer instead of tapping.
 const TYPED_CONFIRMATIONS = [
+  // Answers to "are you following?"
+  "yes",
+  "yes i am",
+  "yep",
+  "yeah",
+  "yea",
+  "ya",
+  "i am",
   "done",
   "followed",
   "following",
