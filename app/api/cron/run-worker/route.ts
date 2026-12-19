@@ -5,6 +5,7 @@ import { getRedisConnection } from "@/lib/queue/client";
 import { recordWorkerHeartbeat } from "@/lib/ops/worker-health";
 import { reconcileComments } from "@/lib/polling/comment-reconciler";
 import { attachPendingNextReels } from "@/lib/automation/attach-next-reel";
+import { pollFollowTaps, refreshFollowGateTargets } from "@/lib/automation/poll-follow-taps";
 
 /**
  * Runs the DM worker on a Vercel cron instead of an always-on process.
@@ -16,6 +17,10 @@ import { attachPendingNextReels } from "@/lib/automation/attach-next-reel";
  *    reconciler, the safety net for comments the webhook missed. It is kept
  *    infrequent because it queries Postgres, and a free Neon database only
  *    scales to zero when nothing touches it for 5 minutes.
+ * 3b. Every run, reads the inbox of accounts with a follow-gated campaign and
+ *    queues a follow check for each fresh "I followed" reply (see
+ *    lib/automation/poll-follow-taps.ts: Unified login apps never receive
+ *    button-tap webhooks). Redis and the Graph API only, unless a tap is found.
  * 4. Checks the queue with Redis calls only. If no job is ready, it returns
  *    straight away, without touching Postgres.
  * 5. Otherwise starts the BullMQ worker, lets it drain the ready jobs for up
@@ -69,6 +74,7 @@ async function pollIfDue(): Promise<boolean> {
       console.log("[Cron Worker] Next-reel attachment:", attached);
     }
     await reconcileComments();
+    await refreshFollowGateTargets();
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unknown error";
     console.error("[Cron Worker] Comment reconciliation failed:", message);
@@ -111,6 +117,16 @@ export async function GET(request: NextRequest) {
     });
 
     const polled = await pollIfDue();
+
+    try {
+      const taps = await pollFollowTaps();
+      if (taps.queued > 0) console.log("[Cron Worker] Follow taps queued:", taps.queued);
+    } catch (error) {
+      console.error(
+        "[Cron Worker] Follow tap poll failed:",
+        error instanceof Error ? error.message : "Unknown error"
+      );
+    }
 
     if ((await readyCount(queue)) === 0 && !(await hasDueDelayedJob())) {
       return NextResponse.json({ success: true, data: { polled, processed: false } });
