@@ -87,6 +87,14 @@ export async function GET(request: NextRequest) {
     );
   }
 
+  // Without Redis, ioredis would retry until the function times out. Answer fast instead.
+  if (!process.env.REDIS_URL) {
+    return NextResponse.json(
+      { success: false, error: "REDIS_URL is not set" },
+      { status: 503 }
+    );
+  }
+
   const redis = getRedisConnection();
   const locked = await redis.set(LOCK_KEY, String(Date.now()), "EX", maxDuration, "NX");
   if (locked !== "OK") {
