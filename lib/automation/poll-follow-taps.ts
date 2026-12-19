@@ -52,10 +52,24 @@ const TYPED_CONFIRMATIONS = [
   "following you",
 ];
 
+// Taps on (or typed answers to) an opening DM such as "Want me to send you the
+// link?". These are queued with the ":open" marker, so a non-follower gets the
+// follow prompt straight away instead of the delayed re-checks a "yes, I'm
+// following" claim earns.
+const OPENING_CONFIRMATIONS = [
+  "send me the link",
+  "send the link",
+  "send it",
+  "yes please",
+  "link please",
+];
+
 type GatedAccount = {
   account: ProviderAccount & { id: string };
   automationIds: string[];
   buttonLabels: string[];
+  // Optional so a target list cached before this field existed still loads.
+  openingLabels?: string[];
 };
 
 function normalize(text: string): string {
@@ -74,6 +88,8 @@ export async function refreshFollowGateTargets(): Promise<GatedAccount[]> {
     select: {
       id: true,
       followPromptButtonLabel: true,
+      openingDmEnabled: true,
+      openingDmButtonLabel: true,
       instagramAccount: {
         select: {
           id: true,
@@ -97,9 +113,13 @@ export async function refreshFollowGateTargets(): Promise<GatedAccount[]> {
       account,
       automationIds: [],
       buttonLabels: [],
+      openingLabels: [],
     };
     entry.automationIds.push(automation.id);
     entry.buttonLabels.push(normalize(automation.followPromptButtonLabel || "i'm following"));
+    if (automation.openingDmEnabled && automation.openingDmButtonLabel) {
+      entry.openingLabels!.push(normalize(automation.openingDmButtonLabel));
+    }
     byAccount.set(account.id, entry);
   }
 
@@ -143,7 +163,8 @@ export async function pollFollowTaps(): Promise<{ accounts: number; queued: numb
       continue;
     }
 
-    const accepted = new Set([...TYPED_CONFIRMATIONS, ...target.buttonLabels]);
+    const followClaims = new Set([...TYPED_CONFIRMATIONS, ...target.buttonLabels]);
+    const openingTaps = new Set([...OPENING_CONFIRMATIONS, ...(target.openingLabels ?? [])]);
 
     for (const conversation of conversations) {
       // Conversations come newest first; stop at the first stale one.
@@ -152,7 +173,9 @@ export async function pollFollowTaps(): Promise<{ accounts: number; queued: numb
       if (!last?.id || !last.from?.id || !last.message) continue;
       if (last.from.id === account.instagramId) continue;
       if (last.created_time && Date.parse(last.created_time) < cutoff) continue;
-      if (!accepted.has(normalize(last.message))) continue;
+      const text = normalize(last.message);
+      const isFollowClaim = followClaims.has(text);
+      if (!isFollowClaim && !openingTaps.has(text)) continue;
 
       const first = await redis.set(`followgate:seen:${last.id}`, "1", "EX", SEEN_TTL_SECONDS, "NX");
       if (first !== "OK") continue;
@@ -175,7 +198,7 @@ export async function pollFollowTaps(): Promise<{ accounts: number; queued: numb
           instagramAccountId: account.instagramId,
           accountConnectionId: account.id,
           userId: last.from.id,
-          payload: `followcheck:${log.automationId}`,
+          payload: `followcheck:${log.automationId}${isFollowClaim ? "" : ":open"}`,
           mid: last.id,
         },
         { jobId: `followtap_${account.instagramId}_${last.from.id}_${last.id}`.replace(/:/g, "_") }
