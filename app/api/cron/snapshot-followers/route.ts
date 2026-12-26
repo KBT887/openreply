@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { verifyCronRequest } from "@/lib/auth/cron";
 import { prisma } from "@/lib/db/client";
 import { createInstagramContext } from "@/lib/instagram/provider";
 import { getUserInfo } from "@/lib/instagram/provider";
@@ -15,15 +16,8 @@ import {
  * permanently — there is no way to backfill beyond the insights window.
  */
 export async function GET(request: NextRequest) {
-  const authHeader = request.headers.get("authorization");
-  const cronSecret = process.env.CRON_SECRET || process.env.NEXTAUTH_SECRET;
-
-  if (authHeader !== `Bearer ${cronSecret}`) {
-    return NextResponse.json(
-      { success: false, error: "Unauthorized" },
-      { status: 401 }
-    );
-  }
+  const authError = verifyCronRequest(request);
+  if (authError) return authError;
 
   const accounts = await prisma.instagramAccount.findMany({
     where: {

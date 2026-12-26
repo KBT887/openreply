@@ -1,6 +1,16 @@
 import { NextResponse, type NextRequest } from "next/server";
 
-const PROTECTED_PREFIXES = ["/dashboard", "/automations", "/logs", "/settings"];
+const PROTECTED_PREFIXES = [
+  "/dashboard",
+  "/overview",
+  "/campaigns",
+  "/automations",
+  "/inbox",
+  "/logs",
+  "/integrations",
+  "/diagnostics",
+  "/settings",
+];
 
 function hasSessionCookie(request: NextRequest): boolean {
   return (
@@ -35,8 +45,13 @@ export function proxy(request: NextRequest) {
 export const config = {
   matcher: [
     "/dashboard/:path*",
+    "/overview/:path*",
+    "/campaigns/:path*",
     "/automations/:path*",
+    "/inbox/:path*",
     "/logs/:path*",
+    "/integrations/:path*",
+    "/diagnostics/:path*",
     "/settings/:path*",
     "/login",
   ],

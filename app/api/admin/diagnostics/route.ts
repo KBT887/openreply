@@ -1,24 +1,47 @@
 import { NextResponse } from "next/server";
-import { getCurrentWorkspaceId } from "@/lib/auth";
 import { prisma } from "@/lib/db/client";
 import { getDMQueue } from "@/lib/queue/client";
-import { getWorkerAlerts, getWorkerHealth } from "@/lib/ops/worker-health";
+import { getWorkerHealth } from "@/lib/ops/worker-health";
+import {
+  canManageWorkspace,
+  getCurrentWorkspaceContext,
+} from "@/lib/workspace-access";
 
 export const runtime = "nodejs";
 
+function extractStringField(
+  payload: unknown,
+  key: "jobId" | "commentId"
+): string | undefined {
+  if (!payload || typeof payload !== "object" || !(key in payload)) {
+    return undefined;
+  }
+  const value = (payload as Record<string, unknown>)[key];
+  return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
 export async function GET() {
-  const workspaceId = await getCurrentWorkspaceId();
-  if (!workspaceId) {
+  const context = await getCurrentWorkspaceContext();
+  if (!context) {
     return NextResponse.json(
       { success: false, error: "Unauthorized" },
       { status: 401 }
     );
   }
 
+  if (!canManageWorkspace(context.role)) {
+    return NextResponse.json(
+      { success: false, error: "Only owners and admins can view diagnostics" },
+      { status: 403 }
+    );
+  }
+
+  const workspaceId = context.workspaceId;
+
   const [
     queueCounts,
     workerHealth,
-    workerAlerts,
+    workerAlertEvents,
     webhookFailures,
     dmFailures,
     tokenRefreshFailures,
@@ -26,7 +49,21 @@ export async function GET() {
   ] = await Promise.all([
     getDMQueue().getJobCounts("waiting", "active", "delayed", "failed"),
     getWorkerHealth(),
-    getWorkerAlerts(10),
+    prisma.operationalEvent.findMany({
+      where: {
+        workspaceId,
+        source: "WORKER",
+        level: { in: ["ERROR", "WARNING"] },
+      },
+      orderBy: { createdAt: "desc" },
+      take: 10,
+      select: {
+        level: true,
+        message: true,
+        payload: true,
+        createdAt: true,
+      },
+    }),
     prisma.webhookEvent.findMany({
       where: { workspaceId, status: "FAILED" },
       orderBy: { createdAt: "desc" },
@@ -75,9 +112,7 @@ export async function GET() {
       },
     }),
     prisma.operationalEvent.findMany({
-      where: {
-        OR: [{ workspaceId }, { workspaceId: null }],
-      },
+      where: { workspaceId },
       orderBy: { createdAt: "desc" },
       take: 20,
       select: {
@@ -90,6 +125,17 @@ export async function GET() {
       },
     }),
   ]);
+
+  const workerAlerts = workerAlertEvents.map((event) => ({
+    level: event.level === "WARNING" ? "warning" : "error",
+    message: event.message,
+    jobId: extractStringField(event.payload, "jobId"),
+    commentId: extractStringField(event.payload, "commentId"),
+    createdAt:
+      event.createdAt instanceof Date
+        ? event.createdAt.toISOString()
+        : String(event.createdAt),
+  }));
 
   return NextResponse.json({
     success: true,

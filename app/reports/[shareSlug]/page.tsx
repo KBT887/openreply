@@ -4,6 +4,7 @@ import { getI18n } from "@/lib/i18n/server";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { getCampaignReportBySlug } from "@/lib/reports/data";
+import { safeHttpHref } from "@/lib/validation/url";
 
 type ReportPageProps = {
   params: Promise<{ shareSlug: string }>;
@@ -285,9 +286,9 @@ export default async function ReportPage({ params }: ReportPageProps) {
               <p className="text-xs font-semibold uppercase tracking-wide text-zinc-500">
                 {t("Source post")}
               </p>
-              {report.campaign.postUrl ? (
+              {safeHttpHref(report.campaign.postUrl) ? (
                 <a
-                  href={report.campaign.postUrl}
+                  href={safeHttpHref(report.campaign.postUrl)!}
                   target="_blank"
                   rel="noreferrer"
                   className="mt-3 inline-flex text-sm font-semibold text-cyan-200 transition hover:text-cyan-100"

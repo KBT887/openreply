@@ -8,6 +8,7 @@ import {
   canManageWorkspace,
   getCurrentWorkspaceContext,
 } from "@/lib/workspace-access";
+import { safeHttpHref } from "@/lib/validation/url";
 
 const campaignSchema = z.object({
   postId: z.string().min(1),
@@ -79,10 +80,8 @@ export async function POST(request: NextRequest) {
       continue;
     }
 
-    const validTrackedUrl =
-      campaign.trackedUrl && /^https?:\/\//i.test(campaign.trackedUrl)
-        ? campaign.trackedUrl
-        : null;
+    const validTrackedUrl = safeHttpHref(campaign.trackedUrl);
+    const validPostUrl = safeHttpHref(campaign.postUrl);
     const name =
       (campaign.name ?? "").trim().slice(0, 100) ||
       `Imported: ${campaign.keywords[0]}`;
@@ -93,7 +92,7 @@ export async function POST(request: NextRequest) {
         name,
         goal: (campaign.goal ?? "").trim().slice(0, 120) || null,
         postId: campaign.postId,
-        postUrl: campaign.postUrl ?? null,
+        postUrl: validPostUrl,
         keywords: campaign.keywords,
         dmMessage: campaign.dmMessage.slice(0, 1000),
         publicReplyEnabled: Boolean(publicReply),

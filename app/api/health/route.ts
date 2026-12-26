@@ -12,30 +12,23 @@ type CheckStatus = "ok" | "error";
 
 interface HealthCheck {
   status: CheckStatus;
-  detail?: string;
 }
 
 async function checkDatabase(): Promise<HealthCheck> {
   try {
     await prisma.$queryRaw`SELECT 1`;
     return { status: "ok" };
-  } catch (error) {
-    return {
-      status: "error",
-      detail: error instanceof Error ? error.message : "Database check failed",
-    };
+  } catch {
+    return { status: "error" };
   }
 }
 
 async function checkRedis(): Promise<HealthCheck> {
   try {
     const pong = await getRedisConnection().ping();
-    return { status: pong === "PONG" ? "ok" : "error", detail: pong };
-  } catch (error) {
-    return {
-      status: "error",
-      detail: error instanceof Error ? error.message : "Redis check failed",
-    };
+    return { status: pong === "PONG" ? "ok" : "error" };
+  } catch {
+    return { status: "error" };
   }
 }
 
@@ -54,7 +47,7 @@ const STUCK_QUEUE_MIN_WAITING = Number(
   process.env.HEALTH_STUCK_QUEUE_WAITING ?? 25
 );
 
-async function checkQueue(): Promise<HealthCheck & { counts?: unknown }> {
+async function checkQueue(): Promise<HealthCheck> {
   try {
     const counts = await getDMQueue().getJobCounts(
       "waiting",
@@ -65,17 +58,25 @@ async function checkQueue(): Promise<HealthCheck & { counts?: unknown }> {
     const waiting = counts.waiting ?? 0;
     const active = counts.active ?? 0;
     if (waiting >= STUCK_QUEUE_MIN_WAITING && active === 0) {
-      return {
-        status: "error",
-        detail: `${waiting} jobs waiting with none active — the worker is not consuming`,
-        counts,
-      };
+      return { status: "error" };
     }
-    return { status: "ok", counts };
-  } catch (error) {
+    return { status: "ok" };
+  } catch {
+    return { status: "error" };
+  }
+}
+
+async function checkWorker(): Promise<HealthCheck & { healthy: boolean }> {
+  try {
+    const workerHealth = await getWorkerHealth();
+    return {
+      status: workerHealth.healthy ? "ok" : "error",
+      healthy: workerHealth.healthy,
+    };
+  } catch {
     return {
       status: "error",
-      detail: error instanceof Error ? error.message : "Queue check failed",
+      healthy: false,
     };
   }
 }
@@ -85,12 +86,7 @@ export async function GET() {
     checkDatabase(),
     checkRedis(),
     checkQueue(),
-    getWorkerHealth().catch((error) => ({
-      healthy: false,
-      heartbeat: null,
-      ageMs: null,
-      error: error instanceof Error ? error.message : "Worker check failed",
-    })),
+    checkWorker(),
   ]);
 
   const healthy =

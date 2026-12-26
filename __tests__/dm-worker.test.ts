@@ -1564,12 +1564,14 @@ describe("DM Worker — DM keyword trigger", () => {
     );
   });
 
-  it("should release the usage reservation and rethrow when the send fails", async () => {
-    mockSendDirectMessage.mockRejectedValue(new Error("Meta is down"));
+  it("should release the usage reservation and rethrow on confirmed send rejection", async () => {
+    mockSendDirectMessage.mockRejectedValue(
+      new MetaApiError(10, undefined, undefined, "Outside allowed window")
+    );
 
     const processor = getProcessor();
     await expect(processor(createMockMessageJob())).rejects.toThrow(
-      "Meta is down"
+      "Outside allowed window"
     );
 
     expect(mockReleaseWorkspaceDMReservation).toHaveBeenCalledWith(
@@ -1578,7 +1580,54 @@ describe("DM Worker — DM keyword trigger", () => {
     );
     expect(mockPrisma.dmLog.upsert).toHaveBeenCalledWith(
       expect.objectContaining({
-        create: expect.objectContaining({ status: "FAILED" }),
+        create: expect.objectContaining({
+          status: "FAILED",
+          dmDeliveryUnconfirmed: false,
+        }),
+      })
+    );
+  });
+
+  it("should stop retries and keep reservation on unconfirmed Meta code 1 error in processMessage", async () => {
+    mockSendDirectMessage.mockRejectedValue(
+      new MetaApiError(1, undefined, undefined, "An unknown error has occurred.")
+    );
+
+    const processor = getProcessor();
+    await expect(processor(createMockMessageJob())).rejects.toMatchObject({
+      name: "UnrecoverableError",
+    });
+
+    expect(mockReleaseWorkspaceDMReservation).not.toHaveBeenCalled();
+    expect(mockPrisma.dmLog.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        create: expect.objectContaining({
+          status: "FAILED",
+          dmDeliveryUnconfirmed: true,
+        }),
+        update: expect.objectContaining({
+          status: "FAILED",
+          dmDeliveryUnconfirmed: true,
+        }),
+      })
+    );
+  });
+
+  it("should stop retries and keep reservation on unconfirmed network error in processMessage", async () => {
+    mockSendDirectMessage.mockRejectedValue(new Error("Meta is down"));
+
+    const processor = getProcessor();
+    await expect(processor(createMockMessageJob())).rejects.toMatchObject({
+      name: "UnrecoverableError",
+    });
+
+    expect(mockReleaseWorkspaceDMReservation).not.toHaveBeenCalled();
+    expect(mockPrisma.dmLog.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        create: expect.objectContaining({
+          status: "FAILED",
+          dmDeliveryUnconfirmed: true,
+        }),
       })
     );
   });
