@@ -323,63 +323,6 @@ export async function releaseHeldSlot(
 }
 
 /**
- * Check if an Instagram account is within its DM rate limit.
- *
- * Uses a Redis counter with a 1-hour TTL per account.
- * Key pattern: `rate:dm:{instagramAccountId}`
- *
- * @param instagramAccountId - The Instagram account ID to check
- * @param requeueAttempt - How many times this job has been requeued (0 = first attempt)
- * @returns Rate limit result with action recommendations
- */
-export async function checkRateLimit(
-  instagramAccountId: string,
-  requeueAttempt: number = 0
-): Promise<RateLimitResult> {
-  const client = getRedis();
-  const key = `rate:dm:${instagramAccountId}`;
-
-  const currentCount = await client.get(key);
-  const count = currentCount ? parseInt(currentCount, 10) : 0;
-
-  if (count >= RATE_LIMIT_MAX) {
-    // Over the limit
-    if (requeueAttempt >= MAX_REQUEUE_ATTEMPTS) {
-      // Exceeded max requeue attempts — skip this DM
-      return {
-        allowed: false,
-        currentCount: count,
-        remainingDMs: 0,
-        shouldRequeue: false,
-        requeueDelayMs: 0,
-        shouldSkip: true,
-        reserved: false,
-      };
-    }
-
-    return {
-      allowed: false,
-      currentCount: count,
-      remainingDMs: 0,
-      shouldRequeue: true,
-      requeueDelayMs: REQUEUE_DELAY_MS,
-      shouldSkip: false,
-      reserved: false,
-    };
-  }
-
-  return {
-    allowed: true,
-    currentCount: count,
-    remainingDMs: RATE_LIMIT_MAX - count,
-    shouldRequeue: false,
-    requeueDelayMs: 0,
-    shouldSkip: false,
-    reserved: false,
-  };
-}
-
-/**
  * Atomically reserve a DM send slot for an Instagram account.
  * This is the worker-safe path; it prevents concurrent jobs from all passing
  * the rate-limit check before any of them increments the Redis counter.
@@ -492,40 +435,6 @@ export async function releaseDMSlot(
     return 0;
   }
   return next;
-}
-
-/**
- * Backwards-compatible helper for tests and admin scripts.
- * Prefer reserveDMSlot in workers.
- */
-export async function incrementDMCounter(
-  instagramAccountId: string
-): Promise<number> {
-  const result = await reserveDMSlot(instagramAccountId, MAX_REQUEUE_ATTEMPTS);
-  return result.currentCount;
-}
-
-/**
- * Get the current DM count for an Instagram account.
- */
-export async function getCurrentDMCount(
-  instagramAccountId: string
-): Promise<number> {
-  const client = getRedis();
-  const key = `rate:dm:${instagramAccountId}`;
-  const count = await client.get(key);
-  return count ? parseInt(count, 10) : 0;
-}
-
-/**
- * Reset the rate limiter for an account (useful for testing).
- */
-export async function resetRateLimit(
-  instagramAccountId: string
-): Promise<void> {
-  const client = getRedis();
-  const key = `rate:dm:${instagramAccountId}`;
-  await client.del(key);
 }
 
 // Export constants for use in tests

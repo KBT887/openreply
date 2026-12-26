@@ -7,11 +7,11 @@
  */
 
 import { useI18n } from "@/lib/i18n/provider";
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import AccountSelect, { type AccountOption } from "@/components/account-select";
-import { readCache, writeCache } from "@/lib/client-cache";
+import { useCachedData, writeCache } from "@/lib/client-cache";
 import { safeHttpHref } from "@/lib/validation/url";
 
 interface Campaign {
@@ -64,6 +64,22 @@ interface Campaign {
   };
 }
 
+async function requestAutomations(
+  selectedAccountId: string,
+  signal?: AbortSignal
+): Promise<Campaign[] | null> {
+  const params = new URLSearchParams();
+  if (selectedAccountId !== "all") {
+    params.set("instagramAccountId", selectedAccountId);
+  }
+  const res = await fetch(
+    `/api/automations${params.size ? `?${params}` : ""}`,
+    { cache: "no-store", signal }
+  );
+  const data = await res.json();
+  return data.success ? (data.data as Campaign[]) : null;
+}
+
 export default function CampaignsPage() {
   const { t, label } = useI18n();
   const router = useRouter();
@@ -71,11 +87,13 @@ export default function CampaignsPage() {
   const [accounts, setAccounts] = useState<AccountOption[]>([]);
   const [selectedAccountId, setSelectedAccountId] = useState("all");
   const [loading, setLoading] = useState(true);
-  // postId -> current thumbnail URL, fetched live (Instagram URLs expire, so
-  // they are never stored on the campaign).
-  const [thumbnails, setThumbnails] = useState<Record<string, string>>({});
-  // postId -> video URL for reels, so a campaign thumbnail can play on click.
-  const [videos, setVideos] = useState<Record<string, string>>({});
+  // postId -> current thumbnail URL + reel video URL, fetched live (Instagram
+  // URLs expire, so they are never stored on the campaign).
+  const [fetchedMedia, setFetchedMedia] = useState<{
+    key: string;
+    thumbs: Record<string, string>;
+    videos: Record<string, string>;
+  } | null>(null);
   // The reel currently playing in the lightbox (null when closed).
   const [playingVideo, setPlayingVideo] = useState<{
     url: string;
@@ -88,27 +106,23 @@ export default function CampaignsPage() {
     "all"
   );
 
-  const fetchAutomations = useCallback(async () => {
-    try {
-      const params = new URLSearchParams();
-      if (selectedAccountId !== "all") {
-        params.set("instagramAccountId", selectedAccountId);
-      }
-      const res = await fetch(
-        `/api/automations${params.size ? `?${params}` : ""}`,
-        { cache: "no-store" }
-      );
-      const data = await res.json();
-      if (data.success) setAutomations(data.data);
-    } catch (err) {
-      console.error("Failed to fetch campaigns:", err);
-    } finally {
-      setLoading(false);
-    }
-  }, [selectedAccountId]);
+  const accountIdsKey = Array.from(
+    new Set(automations.map((a) => a.instagramAccountId))
+  )
+    .sort()
+    .join(",");
+  const mediaCacheKey = accountIdsKey ? `ig-media:${accountIdsKey}` : null;
+  const cachedMedia = useCachedData<{
+    thumbs: Record<string, string>;
+    videos: Record<string, string>;
+  }>(mediaCacheKey);
+  const activeMedia =
+    fetchedMedia?.key === accountIdsKey ? fetchedMedia : cachedMedia;
+  const thumbnails = activeMedia?.thumbs ?? {};
+  const videos = activeMedia?.videos ?? {};
 
   useEffect(() => {
-    fetch("/api/dashboard/stats")
+    fetch("/api/instagram/accounts")
       .then((res) => res.json())
       .then((payload) => {
         if (payload.success) setAccounts(payload.data.instagramAccounts ?? []);
@@ -117,34 +131,30 @@ export default function CampaignsPage() {
   }, []);
 
   useEffect(() => {
-    const timer = window.setTimeout(() => {
-      void fetchAutomations();
-    }, 0);
-    return () => window.clearTimeout(timer);
-  }, [fetchAutomations]);
+    const controller = new AbortController();
+    requestAutomations(selectedAccountId, controller.signal)
+      .then((next) => {
+        if (!controller.signal.aborted && next) setAutomations(next);
+      })
+      .catch((err) => {
+        if (!controller.signal.aborted) {
+          console.error("Failed to fetch campaigns:", err);
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
+  }, [selectedAccountId]);
 
   // Fetch fresh post thumbnails (and reel video URLs) for the accounts in view
   // and map them by postId. Cache-first so they show instantly on a return
   // visit. Instagram URLs expire, so they are never stored on the campaign.
   useEffect(() => {
-    if (automations.length === 0) return;
+    if (!accountIdsKey) return;
     let cancelled = false;
-    const accountIds = Array.from(
-      new Set(automations.map((a) => a.instagramAccountId))
-    ).sort();
-    const cacheKey = `ig-media:${accountIds.join(",")}`;
-
-    const cached = readCache<{
-      thumbs: Record<string, string>;
-      videos: Record<string, string>;
-    }>(cacheKey, 15 * 60 * 1000);
-    // Hydrating state from cache is a legitimate effect use here.
-    /* eslint-disable react-hooks/set-state-in-effect */
-    if (cached.data) {
-      setThumbnails(cached.data.thumbs);
-      setVideos(cached.data.videos);
-    }
-    /* eslint-enable react-hooks/set-state-in-effect */
+    const accountIds = accountIdsKey.split(",");
+    const cacheKey = `ig-media:${accountIdsKey}`;
 
     Promise.all(
       accountIds.map((accountId) =>
@@ -175,15 +185,14 @@ export default function CampaignsPage() {
           }
         }
       }
-      setThumbnails(thumbs);
-      setVideos(vids);
+      setFetchedMedia({ key: accountIdsKey, thumbs, videos: vids });
       writeCache(cacheKey, { thumbs, videos: vids });
     });
 
     return () => {
       cancelled = true;
     };
-  }, [automations]);
+  }, [accountIdsKey]);
 
   // Close the reel lightbox on Escape.
   useEffect(() => {
@@ -202,11 +211,12 @@ export default function CampaignsPage() {
 
   async function toggleActive(id: string, isActive: boolean) {
     try {
-      await fetch(`/api/automations?id=${id}`, {
+      const res = await fetch(`/api/automations?id=${id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ isActive: !isActive }),
       });
+      if (!res.ok) return;
       setAutomations((prev) =>
         prev.map((a) => (a.id === id ? { ...a, isActive: !isActive } : a))
       );
@@ -233,7 +243,8 @@ export default function CampaignsPage() {
   async function deleteAutomation(id: string) {
     if (!confirm(t("Delete this campaign? This cannot be undone."))) return;
     try {
-      await fetch(`/api/automations?id=${id}`, { method: "DELETE" });
+      const res = await fetch(`/api/automations?id=${id}`, { method: "DELETE" });
+      if (!res.ok) return;
       setAutomations((prev) => prev.filter((a) => a.id !== id));
     } catch (err) {
       console.error("Failed to delete:", err);
@@ -250,8 +261,10 @@ export default function CampaignsPage() {
         method: "POST",
       });
       const data = await res.json();
-      if (data.success) void fetchAutomations();
-      else console.error("Duplicate failed:", data.error);
+      if (data.success) {
+        const next = await requestAutomations(selectedAccountId);
+        if (next) setAutomations(next);
+      } else console.error("Duplicate failed:", data.error);
     } catch (err) {
       console.error("Failed to duplicate:", err);
     }

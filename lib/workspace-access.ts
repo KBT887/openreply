@@ -27,10 +27,6 @@ export function canManageWorkspace(role: WorkspaceRole) {
   return hasWorkspaceRole(role, "ADMIN");
 }
 
-export function canManageBilling(role: WorkspaceRole) {
-  return role === "OWNER";
-}
-
 export async function getCurrentWorkspaceContext(): Promise<WorkspaceContext | null> {
   const userId = await getCurrentUserId();
   if (!userId) return null;

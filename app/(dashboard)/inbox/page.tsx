@@ -12,19 +12,45 @@
 
 import type { Locale } from "@/lib/i18n";
 import { useI18n } from "@/lib/i18n/provider";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import AccountSelect, { type AccountOption } from "@/components/account-select";
-import { readCache, writeCache } from "@/lib/client-cache";
+import { useCachedData, writeCache } from "@/lib/client-cache";
 import type { ConversationListItem } from "@/app/api/instagram/conversations/route";
 import type { ThreadMessage } from "@/app/api/instagram/conversations/[id]/route";
 
 const POLL_MS = 12_000;
-// Cached list/threads are shown instantly on revisit, then revalidated in the
-// background. The Instagram Conversations API is slow (often several seconds),
-// so this is what makes the inbox feel fast after the first load.
-const CACHE_MAX_AGE_MS = 60_000;
+const EMPTY_CONVERSATIONS: ConversationListItem[] = [];
+const EMPTY_MESSAGES: ThreadMessage[] = [];
 const convCacheKey = (accountId: string) => `inbox:convs:${accountId}`;
 const msgCacheKey = (conversationId: string) => `inbox:msgs:${conversationId}`;
+
+async function requestConversations(
+  accountId: string,
+  signal?: AbortSignal
+): Promise<{ ok: true; list: ConversationListItem[] } | { ok: false; error: string }> {
+  const res = await fetch(
+    `/api/instagram/conversations?instagramAccountId=${accountId}`,
+    { cache: "no-store", signal }
+  );
+  const data = await res.json();
+  if (data.success) {
+    return { ok: true, list: data.data.conversations as ConversationListItem[] };
+  }
+  return { ok: false, error: data.error ?? "Failed to load conversations" };
+}
+
+async function requestThreadMessages(
+  accountId: string,
+  conversationId: string,
+  signal?: AbortSignal
+): Promise<ThreadMessage[] | null> {
+  const res = await fetch(
+    `/api/instagram/conversations/${conversationId}?instagramAccountId=${accountId}`,
+    { cache: "no-store", signal }
+  );
+  const data = await res.json();
+  return data.success ? (data.data.messages as ThreadMessage[]) : null;
+}
 
 function formatTime(iso: string | null, locale: Locale): string {
   if (!iso) return "";
@@ -47,13 +73,17 @@ export default function InboxPage() {
     return window.sessionStorage.getItem("inbox:selectedAccount") ?? "";
   });
 
-  const [conversations, setConversations] = useState<ConversationListItem[]>([]);
-  const [convLoading, setConvLoading] = useState(true);
-  const [convError, setConvError] = useState<string | null>(null);
+  const [convState, setConvState] = useState<{
+    accountId: string;
+    conversations: ConversationListItem[];
+    error: string | null;
+  } | null>(null);
 
   const [activeId, setActiveId] = useState<string | null>(null);
-  const [messages, setMessages] = useState<ThreadMessage[]>([]);
-  const [threadLoading, setThreadLoading] = useState(false);
+  const [threadState, setThreadState] = useState<{
+    conversationId: string;
+    messages: ThreadMessage[];
+  } | null>(null);
 
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
@@ -62,7 +92,31 @@ export default function InboxPage() {
   const scrollRef = useRef<HTMLDivElement>(null);
   const conversationRequests = useRef(new Set<string>());
 
+  const cachedConversations = useCachedData<ConversationListItem[]>(
+    selectedAccountId ? convCacheKey(selectedAccountId) : null
+  );
+  const currentConv =
+    convState?.accountId === selectedAccountId ? convState : null;
+  const conversations = currentConv
+    ? currentConv.conversations
+    : (cachedConversations ?? EMPTY_CONVERSATIONS);
+  const convError = currentConv?.error ?? null;
+  const convLoading =
+    Boolean(selectedAccountId) && !currentConv && cachedConversations === null;
+
   const active = conversations.find((c) => c.id === activeId) ?? null;
+  const activeThreadId =
+    active && !active.detailsUnavailable ? active.id : null;
+  const cachedMessages = useCachedData<ThreadMessage[]>(
+    activeThreadId ? msgCacheKey(activeThreadId) : null
+  );
+  const currentThread =
+    threadState?.conversationId === activeThreadId ? threadState : null;
+  const messages = currentThread
+    ? currentThread.messages
+    : (cachedMessages ?? EMPTY_MESSAGES);
+  const threadLoading =
+    Boolean(activeThreadId) && !currentThread && cachedMessages === null;
 
   // Accounts for the selector; default to the first connected account. Uses the
   // lightweight accounts endpoint (one query) rather than the heavy dashboard
@@ -92,106 +146,91 @@ export default function InboxPage() {
     window.sessionStorage.setItem("inbox:selectedAccount", selectedAccountId);
   }, [selectedAccountId]);
 
-  const loadConversations = useCallback(
-    async (silent: boolean) => {
-      if (!selectedAccountId || conversationRequests.current.has(selectedAccountId)) return;
-      conversationRequests.current.add(selectedAccountId);
-      if (!silent) setConvLoading(true);
-      try {
-        const res = await fetch(
-          `/api/instagram/conversations?instagramAccountId=${selectedAccountId}`,
-          { cache: "no-store" }
-        );
-        const data = await res.json();
-        if (data.success) {
-          setConversations(data.data.conversations);
-          writeCache(convCacheKey(selectedAccountId), data.data.conversations);
-          setConvError(null);
-        } else if (!silent) {
-          setConvError(data.error ?? "Failed to load conversations");
-        }
-      } catch {
-        if (!silent) setConvError("Failed to load conversations");
-      } finally {
-        conversationRequests.current.delete(selectedAccountId);
-        if (!silent) setConvLoading(false);
-      }
-    },
-    [selectedAccountId]
-  );
-
   // Load + poll conversations for the selected account. A cached list is shown
   // immediately (so revisits are instant) while a fresh copy loads silently.
   useEffect(() => {
     if (!selectedAccountId) return;
-    // Reset the open thread when switching accounts. This is an intentional
-    // synchronous reset on a dependency change, not derived render state.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setActiveId(null);
-    setMessages([]);
-    const cached = readCache<ConversationListItem[]>(
-      convCacheKey(selectedAccountId),
-      CACHE_MAX_AGE_MS
-    );
-    if (cached.data) {
-      setConversations(cached.data);
-      setConvLoading(false);
-    } else {
-      setConversations([]);
-      setConvLoading(true);
-    }
-    void loadConversations(Boolean(cached.data));
-    const timer = window.setInterval(() => void loadConversations(true), POLL_MS);
-    return () => window.clearInterval(timer);
-  }, [selectedAccountId, loadConversations]);
+    const accountId = selectedAccountId;
+    const controller = new AbortController();
+    const inFlight = conversationRequests.current;
+    const hasCached =
+      typeof window !== "undefined" &&
+      Boolean(window.sessionStorage.getItem(convCacheKey(accountId)));
 
-  const loadMessages = useCallback(
-    async (conversationId: string, silent: boolean) => {
-      if (!selectedAccountId) return;
-      if (!silent) setThreadLoading(true);
-      try {
-        const res = await fetch(
-          `/api/instagram/conversations/${conversationId}?instagramAccountId=${selectedAccountId}`,
-          { cache: "no-store" }
-        );
-        const data = await res.json();
-        if (data.success) {
-          setMessages(data.data.messages);
-          writeCache(msgCacheKey(conversationId), data.data.messages);
-        }
-      } catch {
-        // keep whatever is shown
-      } finally {
-        if (!silent) setThreadLoading(false);
-      }
-    },
-    [selectedAccountId]
-  );
+    function syncConversations(silent: boolean) {
+      if (inFlight.has(accountId)) return;
+      inFlight.add(accountId);
+      requestConversations(accountId, controller.signal)
+        .then((result) => {
+          if (controller.signal.aborted) return;
+          if (result.ok) {
+            writeCache(convCacheKey(accountId), result.list);
+            setConvState({
+              accountId,
+              conversations: result.list,
+              error: null,
+            });
+          } else if (!silent) {
+            setConvState((prev) => ({
+              accountId,
+              conversations:
+                prev?.accountId === accountId ? prev.conversations : [],
+              error: result.error,
+            }));
+          }
+        })
+        .catch(() => {
+          if (!controller.signal.aborted && !silent) {
+            setConvState((prev) => ({
+              accountId,
+              conversations:
+                prev?.accountId === accountId ? prev.conversations : [],
+              error: "Failed to load conversations",
+            }));
+          }
+        })
+        .finally(() => {
+          inFlight.delete(accountId);
+        });
+    }
+
+    syncConversations(hasCached);
+    const timer = window.setInterval(() => syncConversations(true), POLL_MS);
+    return () => {
+      controller.abort();
+      inFlight.delete(accountId);
+      window.clearInterval(timer);
+    };
+  }, [selectedAccountId]);
 
   // Load + poll the open thread. Cached messages render instantly while a fresh
   // copy loads silently; opening a thread never shows a blank pane on revisit.
   useEffect(() => {
-    if (!activeId || active?.detailsUnavailable) return;
-    const cached = readCache<ThreadMessage[]>(
-      msgCacheKey(activeId),
-      CACHE_MAX_AGE_MS
-    );
-    if (cached.data) {
-      // Paint cached messages instantly on thread change; intentional reset.
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setMessages(cached.data);
-      setThreadLoading(false);
-    } else {
-      setMessages([]);
-      setThreadLoading(true);
+    if (!selectedAccountId || !activeThreadId) return;
+    const accountId = selectedAccountId;
+    const conversationId = activeThreadId;
+    const controller = new AbortController();
+
+    function syncMessages() {
+      requestThreadMessages(accountId, conversationId, controller.signal)
+        .then((next) => {
+          if (!controller.signal.aborted && next) {
+            writeCache(msgCacheKey(conversationId), next);
+            setThreadState({ conversationId, messages: next });
+          }
+        })
+        .catch(() => {
+          // keep whatever is shown
+        });
     }
-    void loadMessages(activeId, Boolean(cached.data));
-    const timer = window.setInterval(
-      () => void loadMessages(activeId, true),
-      POLL_MS
-    );
-    return () => window.clearInterval(timer);
-  }, [activeId, active?.detailsUnavailable, loadMessages]);
+
+    syncMessages();
+    const timer = window.setInterval(syncMessages, POLL_MS);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+    };
+  }, [selectedAccountId, activeThreadId]);
 
   // Keep the thread pinned to the latest message.
   useEffect(() => {
@@ -199,14 +238,15 @@ export default function InboxPage() {
     if (el) el.scrollTop = el.scrollHeight;
   }, [messages]);
 
+  function handleAccountChange(nextAccountId: string) {
+    setSelectedAccountId(nextAccountId);
+    setActiveId(null);
+    setSendError(null);
+  }
+
   function openConversation(id: string) {
     setActiveId(id);
     setSendError(null);
-    // Paint any cached thread synchronously so the pane never flashes empty
-    // or shows the previously open conversation while the fetch runs.
-    const cached = readCache<ThreadMessage[]>(msgCacheKey(id), CACHE_MAX_AGE_MS);
-    setMessages(cached.data ?? []);
-    setThreadLoading(!cached.data);
   }
 
   async function handleSend() {
@@ -223,7 +263,12 @@ export default function InboxPage() {
       fromUsername: null,
       createdTime: new Date().toISOString(),
     };
-    setMessages((prev) => [...prev, optimistic]);
+    const threadId = active.id;
+    const baseMessages = messages;
+    setThreadState({
+      conversationId: threadId,
+      messages: [...baseMessages, optimistic],
+    });
     setDraft("");
 
     try {
@@ -238,16 +283,46 @@ export default function InboxPage() {
       });
       const data = await res.json();
       if (data.success) {
-        await loadMessages(active.id, true);
-        void loadConversations(true);
+        const refreshed = await requestThreadMessages(
+          selectedAccountId,
+          threadId
+        );
+        if (refreshed) {
+          writeCache(msgCacheKey(threadId), refreshed);
+          setThreadState({ conversationId: threadId, messages: refreshed });
+        }
+        void requestConversations(selectedAccountId).then((convRes) => {
+          if (convRes.ok) {
+            writeCache(convCacheKey(selectedAccountId), convRes.list);
+            setConvState({
+              accountId: selectedAccountId,
+              conversations: convRes.list,
+              error: null,
+            });
+          }
+        });
       } else {
         // Roll the optimistic message back and restore the draft so it's not lost.
-        setMessages((prev) => prev.filter((m) => m.id !== optimistic.id));
+        setThreadState((prev) =>
+          prev?.conversationId === threadId
+            ? {
+                conversationId: threadId,
+                messages: prev.messages.filter((m) => m.id !== optimistic.id),
+              }
+            : prev
+        );
         setDraft(text);
         setSendError(data.error ?? t("Failed to send message"));
       }
     } catch {
-      setMessages((prev) => prev.filter((m) => m.id !== optimistic.id));
+      setThreadState((prev) =>
+        prev?.conversationId === threadId
+          ? {
+              conversationId: threadId,
+              messages: prev.messages.filter((m) => m.id !== optimistic.id),
+            }
+          : prev
+      );
       setDraft(text);
       setSendError(t("Failed to send message"));
     } finally {
@@ -270,7 +345,7 @@ export default function InboxPage() {
           <AccountSelect
             accounts={accounts}
             value={selectedAccountId}
-            onChange={setSelectedAccountId}
+            onChange={handleAccountChange}
             includeAll={false}
           />
         )}
