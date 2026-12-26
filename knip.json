@@ -1,0 +1,25 @@
+{
+  "$schema": "https://unpkg.com/knip@5/schema.json",
+  "entry": [
+    "proxy.ts",
+    "prisma.config.ts",
+    "vitest.config.*",
+    "worker/**/*.ts",
+    "scripts/**/*.ts",
+    "__tests__/**"
+  ],
+  "project": [
+    "**/*.{ts,tsx,mjs}",
+    "!.next/**",
+    "!app/generated/prisma/**"
+  ],
+  "ignore": [
+    "app/generated/prisma/**"
+  ],
+  "ignoreDependencies": [
+    "@prisma/client",
+    "babel-plugin-react-compiler",
+    "dotenv",
+    "tailwindcss"
+  ]
+}

@@ -54,7 +54,11 @@ describe("P0 Fix #5a: proxy.ts protects all active dashboard routes", () => {
 describe("P0 Fix #5b: no hardcoded author GitHub-star follow-gate copy", () => {
   const filesToCheck = [
     "lib/queue/dm-worker.ts",
+    "lib/queue/dm-worker/delivery.ts",
+    "lib/queue/dm-worker/process-postback.ts",
+    "lib/queue/dm-worker/process-message.ts",
     "components/campaign-builder.tsx",
+    "components/campaign-builder/opening-gate-section.tsx",
     "components/campaign-preview.tsx",
     "app/(dashboard)/campaigns/[id]/page.tsx",
     "lib/i18n/es.json",
