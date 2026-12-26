@@ -13,6 +13,7 @@ import { useEffect, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import CampaignPreview, { type PreviewTab } from "@/components/campaign-preview";
+import { DEFAULT_FOLLOW_PROMPT_MESSAGE } from "@/lib/campaigns/defaults";
 
 interface Campaign {
   id: string;
@@ -240,8 +241,7 @@ export default function CampaignDetailPage() {
         {campaign.requireFollow && (
           <Summary title={t("They must follow first")}>
             <FieldBox>
-              {campaign.followPromptMessage ||
-                "quick favor before i send your link. i don't make any money from this, it's free. if you want to support me, just don't unfollow after, and star the repo on github if it helps you. tap the button once you're following and i'll send it over"}
+              {campaign.followPromptMessage || t(DEFAULT_FOLLOW_PROMPT_MESSAGE)}
             </FieldBox>
             <FieldBox>
               {campaign.followPromptButtonLabel || "i'm following"}

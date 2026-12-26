@@ -12,6 +12,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import AccountSelect, { type AccountOption } from "@/components/account-select";
 import { readCache, writeCache } from "@/lib/client-cache";
+import { safeHttpHref } from "@/lib/validation/url";
 
 interface Campaign {
   id: string;
@@ -367,6 +368,7 @@ export default function CampaignsPage() {
       <div className="space-y-3">
         {filtered.map((auto) => {
           const videoUrl = auto.postId ? videos[auto.postId] : undefined;
+          const safePostUrl = safeHttpHref(auto.postUrl);
           return (
           <div
             key={auto.id}
@@ -397,9 +399,9 @@ export default function CampaignsPage() {
                       }}
                     />
                   </button>
-                ) : (
+                ) : safePostUrl ? (
                   <a
-                    href={auto.postUrl ?? "#"}
+                    href={safePostUrl}
                     target="_blank"
                     rel="noreferrer"
                     onClick={(e) => e.stopPropagation()}
@@ -415,6 +417,18 @@ export default function CampaignsPage() {
                       }}
                     />
                   </a>
+                ) : (
+                  <span className="shrink-0">
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={thumbnails[auto.postId]}
+                      alt={t("Campaign post")}
+                      className="w-12 h-12 rounded object-cover border border-border"
+                      onError={(e) => {
+                        e.currentTarget.style.display = "none";
+                      }}
+                    />
+                  </span>
                 )
               )}
               <div className="min-w-[12rem] flex-1">
@@ -589,9 +603,9 @@ export default function CampaignsPage() {
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center gap-4 text-sm">
-              {playingVideo.postUrl && (
+              {safeHttpHref(playingVideo.postUrl) && (
                 <a
-                  href={playingVideo.postUrl}
+                  href={safeHttpHref(playingVideo.postUrl)!}
                   target="_blank"
                   rel="noreferrer"
                   className="text-zinc-300 hover:text-white"
