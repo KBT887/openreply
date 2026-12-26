@@ -1,8 +1,6 @@
-import { z } from "zod";
-
 const HEX_32_BYTE = /^[a-f0-9]{64}$/i;
 
-function readEnv(name: string): string {
+export function requireEnv(name: string): string {
   const value = process.env[name];
   if (!value) {
     throw new Error(`${name} environment variable is required`);
@@ -10,16 +8,12 @@ function readEnv(name: string): string {
   return value;
 }
 
-export function requireEnv(name: string): string {
-  return readEnv(name);
-}
-
 export function getBaseUrl(): string {
   return process.env.NEXTAUTH_URL ?? "http://localhost:3000";
 }
 
 export function getEncryptionKeyHex(): string {
-  const value = readEnv("ENCRYPTION_KEY");
+  const value = requireEnv("ENCRYPTION_KEY");
   if (!HEX_32_BYTE.test(value)) {
     throw new Error("ENCRYPTION_KEY must be a 32-byte hex string");
   }
@@ -77,7 +71,7 @@ export function isUnifiedLogin(): boolean {
  * entire point of self-hosting. components/demo-notice.tsx uses the same list
  * for its banner.
  */
-export const DEMO_HOSTS = [
+const DEMO_HOSTS = [
   "openreply.diwen.dev",
   "openreply.dev",
   "www.openreply.dev",
@@ -126,16 +120,4 @@ export function isEmailAllowedToSignIn(
   if (allowed.length === 0) return true;
   if (!email) return false;
   return allowed.includes(email.toLowerCase());
-}
-
-export const serverEnvSchema = z.object({
-  NEXTAUTH_URL: z.string().url(),
-  NEXTAUTH_SECRET: z.string().min(16),
-  DATABASE_URL: z.string().min(1),
-  REDIS_URL: z.string().min(1),
-  ENCRYPTION_KEY: z.string().regex(HEX_32_BYTE),
-});
-
-export function validateCoreEnv() {
-  return serverEnvSchema.parse(process.env);
 }

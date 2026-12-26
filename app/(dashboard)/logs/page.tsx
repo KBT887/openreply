@@ -7,7 +7,7 @@
  */
 
 import { useI18n } from "@/lib/i18n/provider";
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState } from "react";
 import AccountSelect, { type AccountOption } from "@/components/account-select";
 import StatusBadge from "@/components/status-badge";
 
@@ -50,29 +50,8 @@ export default function LogsPage() {
   const [selectedAccountId, setSelectedAccountId] = useState("all");
   const [page, setPage] = useState(1);
 
-  const fetchLogs = useCallback(async () => {
-    try {
-      const params = new URLSearchParams({ page: String(page), limit: "20" });
-      if (statusFilter !== "ALL") params.set("status", statusFilter);
-      if (selectedAccountId !== "all") {
-        params.set("instagramAccountId", selectedAccountId);
-      }
-
-      const res = await fetch(`/api/logs?${params}`);
-      const data = await res.json();
-      if (data.success) {
-        setLogs(data.data.logs);
-        setPagination(data.data.pagination);
-      }
-    } catch (err) {
-      console.error("Failed to fetch logs:", err);
-    } finally {
-      setLoading(false);
-    }
-  }, [page, statusFilter, selectedAccountId]);
-
   useEffect(() => {
-    fetch("/api/dashboard/stats")
+    fetch("/api/instagram/accounts")
       .then((res) => res.json())
       .then((payload) => {
         if (payload.success) setAccounts(payload.data.instagramAccounts ?? []);
@@ -81,11 +60,33 @@ export default function LogsPage() {
   }, []);
 
   useEffect(() => {
-    const timer = window.setTimeout(() => {
-      void fetchLogs();
-    }, 0);
-    return () => window.clearTimeout(timer);
-  }, [fetchLogs]);
+    const controller = new AbortController();
+    const params = new URLSearchParams({ page: String(page), limit: "20" });
+    if (statusFilter !== "ALL") params.set("status", statusFilter);
+    if (selectedAccountId !== "all") {
+      params.set("instagramAccountId", selectedAccountId);
+    }
+
+    fetch(`/api/logs?${params}`, { signal: controller.signal })
+      .then((res) => res.json())
+      .then((data) => {
+        if (!controller.signal.aborted && data.success) {
+          setLogs(data.data.logs);
+          setPagination(data.data.pagination);
+        }
+      })
+      .catch((err) => {
+        if (!controller.signal.aborted) {
+          console.error("Failed to fetch logs:", err);
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setLoading(false);
+        }
+      });
+    return () => controller.abort();
+  }, [page, statusFilter, selectedAccountId]);
 
   function handleFilterChange(status: string) {
     setLoading(true);

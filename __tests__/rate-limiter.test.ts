@@ -32,8 +32,6 @@ vi.mock("ioredis", () => {
 vi.stubEnv("REDIS_URL", "redis://localhost:6379");
 
 import {
-  checkRateLimit,
-  incrementDMCounter,
   reserveDMSlot,
   releaseDMSlot,
   pauseDMSends,
@@ -52,51 +50,6 @@ import {
 
 beforeEach(() => {
   vi.clearAllMocks();
-});
-
-describe("checkRateLimit", () => {
-  it("should allow when count is below limit", async () => {
-    mockGet.mockResolvedValue("50");
-
-    const result = await checkRateLimit("account_123");
-
-    expect(result.allowed).toBe(true);
-    expect(result.currentCount).toBe(50);
-    expect(result.remainingDMs).toBe(RATE_LIMIT_MAX - 50);
-    expect(result.shouldRequeue).toBe(false);
-    expect(result.shouldSkip).toBe(false);
-    expect(result.reserved).toBe(false);
-  });
-
-  it("should allow when no previous count exists", async () => {
-    mockGet.mockResolvedValue(null);
-
-    const result = await checkRateLimit("account_123");
-
-    expect(result.allowed).toBe(true);
-    expect(result.currentCount).toBe(0);
-    expect(result.remainingDMs).toBe(RATE_LIMIT_MAX);
-  });
-
-  it("should deny when count reaches the limit", async () => {
-    mockGet.mockResolvedValue(String(RATE_LIMIT_MAX));
-
-    const result = await checkRateLimit("account_123");
-
-    expect(result.allowed).toBe(false);
-    expect(result.shouldRequeue).toBe(true);
-    expect(result.shouldSkip).toBe(false);
-  });
-
-  it("should skip after max requeue attempts", async () => {
-    mockGet.mockResolvedValue(String(RATE_LIMIT_MAX));
-
-    const result = await checkRateLimit("account_123", 3);
-
-    expect(result.allowed).toBe(false);
-    expect(result.shouldRequeue).toBe(false);
-    expect(result.shouldSkip).toBe(true);
-  });
 });
 
 describe("reserveDMSlot", () => {
@@ -169,17 +122,6 @@ describe("reserveDMSlot", () => {
     expect(result.allowed).toBe(false);
     expect(result.shouldRequeue).toBe(false);
     expect(result.shouldSkip).toBe(true);
-  });
-});
-
-describe("incrementDMCounter", () => {
-  it("should use the atomic reservation path", async () => {
-    mockEval.mockResolvedValue([1, 51, 139]);
-
-    const count = await incrementDMCounter("account_123");
-
-    expect(mockEval).toHaveBeenCalled();
-    expect(count).toBe(51);
   });
 });
 

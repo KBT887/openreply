@@ -31,13 +31,7 @@ async function resetUsageIfNeededTx(
   });
 }
 
-export async function resetUsageIfNeeded(workspaceId: string): Promise<void> {
-  await prisma.$transaction(async (tx) => {
-    await resetUsageIfNeededTx(tx, workspaceId);
-  });
-}
-
-export interface WorkspaceDMReservation {
+interface WorkspaceDMReservation {
   allowed: boolean;
   reserved: boolean;
   remaining: number;
@@ -118,34 +112,6 @@ export async function reserveWorkspaceDMSend(
   });
 }
 
-export async function canSendDMForWorkspace(workspaceId: string): Promise<{
-  allowed: boolean;
-  remaining: number;
-  limit: number;
-}> {
-  await resetUsageIfNeeded(workspaceId);
-
-  const workspace = await prisma.workspace.findUnique({
-    where: { id: workspaceId },
-    select: {
-      dmsSentThisPeriod: true,
-    },
-  });
-
-  if (!workspace) {
-    return { allowed: false, remaining: 0, limit: 0 };
-  }
-
-  const limit = MONTHLY_DM_LIMIT;
-  const remaining = Math.max(0, limit - workspace.dmsSentThisPeriod);
-
-  return {
-    allowed: workspace.dmsSentThisPeriod < limit,
-    remaining,
-    limit,
-  };
-}
-
 export async function releaseWorkspaceDMReservation(
   workspaceId: string,
   periodStart: Date | null
@@ -162,8 +128,4 @@ export async function releaseWorkspaceDMReservation(
     },
     data: { dmsSentThisPeriod: { decrement: 1 } },
   });
-}
-
-export async function incrementWorkspaceDMUsage(workspaceId: string) {
-  return reserveWorkspaceDMSend(workspaceId);
 }

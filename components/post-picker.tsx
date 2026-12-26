@@ -11,7 +11,7 @@
 
 import { useI18n } from "@/lib/i18n/provider";
 import { useEffect, useState } from "react";
-import { readCache, writeCache } from "@/lib/client-cache";
+import { useCachedData, writeCache } from "@/lib/client-cache";
 
 const PAGE_SIZE = 60;
 
@@ -45,10 +45,15 @@ export default function PostPicker({
   onSelect,
 }: PostPickerProps) {
   const { t } = useI18n();
-  const [limitations, setLimitations] = useState<string[]>([]);
-  const [posts, setPosts] = useState<InstagramPost[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const accountKey = instagramAccountId ?? "default";
+  const cacheKey = `ig-posts:${accountKey}`;
+  const cachedPosts = useCachedData<InstagramPost[]>(cacheKey);
+  const [fetched, setFetched] = useState<{
+    accountKey: string;
+    posts: InstagramPost[];
+    limitations: string[];
+    error: string | null;
+  } | null>(null);
   const [query, setQuery] = useState("");
   // The post currently hovered — its video (if it's a reel) plays a preview.
   const [hoveredId, setHoveredId] = useState<string | null>(null);
@@ -56,6 +61,12 @@ export default function PostPicker({
   // posts, rendering every tile at once is enough to make mobile Safari drop
   // the page, so they are revealed in batches.
   const [shown, setShown] = useState(PAGE_SIZE);
+
+  const currentFetch = fetched?.accountKey === accountKey ? fetched : null;
+  const posts = currentFetch ? currentFetch.posts : (cachedPosts ?? []);
+  const limitations = currentFetch?.limitations ?? [];
+  const error = currentFetch?.error ?? null;
+  const loading = !currentFetch && cachedPosts === null;
 
   useEffect(() => {
     let cancelled = false;
@@ -67,40 +78,48 @@ export default function PostPicker({
     // most recent page.
     params.set("all", "true");
 
-    // Show the cached library instantly (stale-while-revalidate), then refresh.
-    const cacheKey = `ig-posts:${instagramAccountId ?? "default"}`;
-    const cached = readCache<InstagramPost[]>(cacheKey, 15 * 60 * 1000);
-    // Hydrating state from cache is a legitimate effect use here.
-    /* eslint-disable react-hooks/set-state-in-effect */
-    if (cached.data) {
-      setPosts(cached.data);
-      setLoading(false);
-    }
-    /* eslint-enable react-hooks/set-state-in-effect */
-
     fetch(`/api/instagram/posts${params.size ? `?${params}` : ""}`)
       .then((r) => r.json())
       .then((data) => {
         if (cancelled) return;
         if (data.success) {
-          setPosts(data.data);
-          setLimitations(data.limitations ?? []);
           writeCache(cacheKey, data.data);
-        } else if (!cached.data) {
-          setError(data.error ?? "Failed to load posts");
+          setFetched({
+            accountKey,
+            posts: data.data,
+            limitations: data.limitations ?? [],
+            error: null,
+          });
+        } else {
+          setFetched((prev) => ({
+            accountKey,
+            posts:
+              prev?.accountKey === accountKey
+                ? prev.posts
+                : (cachedPosts ?? []),
+            limitations: [],
+            error:
+              cachedPosts !== null
+                ? null
+                : (data.error ?? "Failed to load posts"),
+          }));
         }
       })
       .catch(() => {
-        if (!cancelled && !cached.data) setError("Failed to load posts");
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (cancelled) return;
+        setFetched((prev) => ({
+          accountKey,
+          posts:
+            prev?.accountKey === accountKey ? prev.posts : (cachedPosts ?? []),
+          limitations: [],
+          error: cachedPosts !== null ? null : "Failed to load posts",
+        }));
       });
 
     return () => {
       cancelled = true;
     };
-  }, [instagramAccountId]);
+  }, [accountKey, cacheKey, cachedPosts, instagramAccountId]);
 
   if (loading) {
     return (

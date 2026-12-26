@@ -5,20 +5,15 @@
  *
  * Two-pane campaign editor: a control panel on the left and a live phone
  * preview on the right. Used for both creating and editing a campaign.
- *
- * Turn 1 wires the fully-functional pieces: trigger scope (specific / any /
- * next post), match mode (specific words / any word), the opening + reveal DM
- * text, public reply, and the tracked link. Button-driven delivery and the
- * follow / email / follow-up steps arrive in later turns.
  */
 
 import { useI18n } from "@/lib/i18n/provider";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { useRouter } from "next/navigation";
 import AccountSelect, { type AccountOption } from "@/components/account-select";
 import PostPicker from "@/components/post-picker";
 import CampaignPreview, { type PreviewTab } from "@/components/campaign-preview";
-import { readCache, writeCache } from "@/lib/client-cache";
+import { useCachedData, writeCache } from "@/lib/client-cache";
 import { DEFAULT_FOLLOW_PROMPT_MESSAGE } from "@/lib/campaigns/defaults";
 import {
   IMPORT_QUEUE_KEY,
@@ -132,20 +127,91 @@ function Toggle({
   );
 }
 
-export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderProps) {
+interface StagedImport {
+  queue: ImportRow[];
+  accountId: string;
+}
+
+const emptySubscribe = () => () => {};
+let cachedImportRaw: string | null = null;
+let cachedImportAcct: string | null = null;
+let cachedImportValue: StagedImport | null = null;
+
+function readStagedImportSnapshot(): StagedImport | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(IMPORT_QUEUE_KEY);
+    const acct = window.localStorage.getItem(IMPORT_ACCOUNT_KEY) ?? "";
+    if (!raw) {
+      cachedImportRaw = null;
+      cachedImportAcct = null;
+      cachedImportValue = null;
+      return null;
+    }
+    if (raw === cachedImportRaw && acct === cachedImportAcct) {
+      return cachedImportValue;
+    }
+    const queue = JSON.parse(raw) as ImportRow[];
+    cachedImportRaw = raw;
+    cachedImportAcct = acct;
+    cachedImportValue =
+      Array.isArray(queue) && queue.length > 0
+        ? { queue, accountId: acct }
+        : null;
+    return cachedImportValue;
+  } catch {
+    return null;
+  }
+}
+
+function getNullSnapshot(): null {
+  return null;
+}
+
+export default function CampaignBuilder({
+  mode,
+  campaignId,
+}: CampaignBuilderProps) {
+  const stagedImport = useSyncExternalStore(
+    emptySubscribe,
+    mode === "new" ? readStagedImportSnapshot : getNullSnapshot,
+    getNullSnapshot
+  );
+
+  return (
+    <CampaignBuilderForm
+      key={mode === "new" && stagedImport ? "import" : mode}
+      mode={mode}
+      campaignId={campaignId}
+      initialImport={mode === "new" ? stagedImport : null}
+    />
+  );
+}
+
+function CampaignBuilderForm({
+  mode,
+  campaignId,
+  initialImport,
+}: CampaignBuilderProps & { initialImport: StagedImport | null }) {
   const { t } = useI18n();
   const router = useRouter();
+  const firstImport = initialImport?.queue[0] ?? null;
+  const hasInitialOpening = Boolean(firstImport?.openingDmMessage);
 
   const [loading, setLoading] = useState(mode === "edit");
   const [notFound, setNotFound] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const [name, setName] = useState("");
+  const [name, setName] = useState(firstImport?.name ?? "");
   const [accounts, setAccounts] = useState<AccountOption[]>([]);
-  const [selectedAccountId, setSelectedAccountId] = useState("");
+  const [selectedAccountId, setSelectedAccountId] = useState(
+    initialImport?.accountId ?? ""
+  );
 
-  const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
+  const [fetchedAvatars, setFetchedAvatars] = useState<
+    Record<string, string | null>
+  >({});
   const [isActive, setIsActive] = useState(true);
 
   const [triggerScope, setTriggerScope] = useState<TriggerScope>("specific");
@@ -160,20 +226,32 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
   const [usedPosts, setUsedPosts] = useState<Record<string, string>>({});
 
   const [matchMode, setMatchMode] = useState<MatchMode>("specific");
-  const [keywordText, setKeywordText] = useState("");
+  const [keywordText, setKeywordText] = useState(
+    (firstImport?.keywords ?? []).join(", ")
+  );
   const [wholeWordMatch, setWholeWordMatch] = useState(true);
   const [dmTriggerEnabled, setDmTriggerEnabled] = useState(false);
 
-  const [publicReplyEnabled, setPublicReplyEnabled] = useState(false);
-  const [publicReplyMessages, setPublicReplyMessages] = useState<string[]>([""]);
+  const [publicReplyEnabled, setPublicReplyEnabled] = useState(
+    Boolean(firstImport?.publicReply)
+  );
+  const [publicReplyMessages, setPublicReplyMessages] = useState<string[]>(
+    firstImport?.publicReply ? [firstImport.publicReply] : [""]
+  );
 
-  const [openingDmEnabled, setOpeningDmEnabled] = useState(false);
-  const [openingDmMessage, setOpeningDmMessage] = useState("");
-  const [openingDmButtonLabel, setOpeningDmButtonLabel] = useState("");
+  const [openingDmEnabled, setOpeningDmEnabled] = useState(hasInitialOpening);
+  const [openingDmMessage, setOpeningDmMessage] = useState(
+    firstImport?.openingDmMessage ?? ""
+  );
+  const [openingDmButtonLabel, setOpeningDmButtonLabel] = useState(
+    firstImport?.openingDmButtonLabel || (hasInitialOpening ? "Send link" : "")
+  );
 
-  const [dmMessage, setDmMessage] = useState("");
-  const [linkOpen, setLinkOpen] = useState(false);
-  const [trackedDestinationUrl, setTrackedDestinationUrl] = useState("");
+  const [dmMessage, setDmMessage] = useState(firstImport?.dmMessage ?? "");
+  const [linkOpen, setLinkOpen] = useState(Boolean(firstImport?.trackedUrl));
+  const [trackedDestinationUrl, setTrackedDestinationUrl] = useState(
+    firstImport?.trackedUrl ?? ""
+  );
   const [linkButtonLabel, setLinkButtonLabel] = useState("Open link");
   const [secondLinkOpen, setSecondLinkOpen] = useState(false);
   const [secondaryDestinationUrl, setSecondaryDestinationUrl] = useState("");
@@ -190,49 +268,58 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
 
   // CSV import queue. When present, each save advances to the next row instead
   // of returning to the campaigns list.
-  const [importQueue, setImportQueue] = useState<ImportRow[] | null>(null);
-  const [importTotal, setImportTotal] = useState(0);
-
-  const keywords = useMemo(
-    () =>
-      keywordText
-        .split(",")
-        .map((k) => k.trim())
-        .filter(Boolean),
-    [keywordText]
+  const [importQueue, setImportQueue] = useState<ImportRow[] | null>(
+    initialImport?.queue ?? null
   );
+  const [importTotal] = useState(initialImport?.queue.length ?? 0);
+
+  const keywords = keywordText
+    .split(",")
+    .map((k) => k.trim())
+    .filter(Boolean);
+
+  const avatarCacheKey = selectedAccountId
+    ? `ig-avatar:${selectedAccountId}`
+    : null;
+  const cachedAvatar = useCachedData<string | null>(avatarCacheKey);
+  const avatarUrl = selectedAccountId
+    ? selectedAccountId in fetchedAvatars
+      ? fetchedAvatars[selectedAccountId]
+      : cachedAvatar
+    : null;
 
   // Fetch the connected account's real avatar for the preview (cache-first so
   // it shows instantly on a return visit instead of a blank circle).
   useEffect(() => {
     if (!selectedAccountId) return;
     let cancelled = false;
-    const cacheKey = `ig-avatar:${selectedAccountId}`;
-    const cached = readCache<string | null>(cacheKey, 30 * 60 * 1000);
-    // Hydrating state from cache is a legitimate effect use here.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    if (cached.data !== null) setAvatarUrl(cached.data);
+    const accountId = selectedAccountId;
+    const cacheKey = `ig-avatar:${accountId}`;
 
-    const params = new URLSearchParams({ instagramAccountId: selectedAccountId });
+    const params = new URLSearchParams({ instagramAccountId: accountId });
     fetch(`/api/instagram/profile?${params}`)
       .then((r) => r.json())
       .then((d) => {
         if (cancelled) return;
         const url = d.success ? d.data.profilePictureUrl ?? null : null;
-        setAvatarUrl(url);
         writeCache(cacheKey, url);
+        setFetchedAvatars((prev) => ({ ...prev, [accountId]: url }));
       })
       .catch(() => {
-        if (!cancelled && cached.data === null) setAvatarUrl(null);
+        if (!cancelled) {
+          setFetchedAvatars((prev) =>
+            accountId in prev ? prev : { ...prev, [accountId]: cachedAvatar }
+          );
+        }
       });
     return () => {
       cancelled = true;
     };
-  }, [selectedAccountId]);
+  }, [selectedAccountId, cachedAvatar]);
 
   // Load accounts (both modes need them for the preview username + selector).
   useEffect(() => {
-    fetch("/api/dashboard/stats")
+    fetch("/api/instagram/accounts")
       .then((r) => r.json())
       .then((payload) => {
         if (!payload.success) return;
@@ -349,26 +436,6 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
     setLinkOpen(Boolean(link));
     setError(null);
   }
-
-  // Pick up a staged CSV import (new mode only) and prefill the first row.
-  /* eslint-disable react-hooks/set-state-in-effect */
-  useEffect(() => {
-    if (mode !== "new") return;
-    try {
-      const raw = window.localStorage.getItem(IMPORT_QUEUE_KEY);
-      const acct = window.localStorage.getItem(IMPORT_ACCOUNT_KEY);
-      if (!raw) return;
-      const queue = JSON.parse(raw) as ImportRow[];
-      if (!Array.isArray(queue) || queue.length === 0) return;
-      setImportQueue(queue);
-      setImportTotal(queue.length);
-      if (acct) setSelectedAccountId(acct);
-      prefillFromRow(queue[0]);
-    } catch {
-      // ignore a malformed queue
-    }
-  }, [mode]);
-  /* eslint-enable react-hooks/set-state-in-effect */
 
   const username =
     accounts.find((a) => a.id === selectedAccountId)?.username ?? "yourbrand";

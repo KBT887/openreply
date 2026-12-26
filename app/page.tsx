@@ -454,7 +454,7 @@ export default function Home() {
         </section>
 
         {/* Setup */}
-        <section id="setup" className="section wrap" style={{ scrollMarginTop: 96, paddingTop: 16 }}>
+        <section id="setup" className="section wrap">
           <Reveal className="section-head">
             <h2 className="heading-4">Self-host OpenReply. Choose your connection.</h2>
             <p className="body-3">

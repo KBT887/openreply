@@ -5,7 +5,7 @@ function normalizeInviteEmail(email: string) {
   return email.trim().toLowerCase();
 }
 
-export async function acceptPendingInvitationsForUser(
+async function acceptPendingInvitationsForUser(
   userId: string,
   email?: string | null
 ): Promise<void> {
@@ -50,7 +50,7 @@ export async function acceptPendingInvitationsForUser(
   }
 }
 
-export async function getWorkspaceMembership(userId: string): Promise<{
+async function getWorkspaceMembership(userId: string): Promise<{
   workspace: Workspace;
   role: WorkspaceRole;
 } | null> {

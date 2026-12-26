@@ -148,7 +148,7 @@ interface TokenResponse {
 }
 
 async function handleResponse<T>(response: Response): Promise<T> {
-  const data = await response.json();
+  const data = await response.json().catch(() => ({}));
 
   if (!response.ok || (data as GraphApiError).error) {
     const err = (data as GraphApiError).error;
@@ -189,29 +189,87 @@ async function handleResponse<T>(response: Response): Promise<T> {
   return data as T;
 }
 
+type MessageRecipient = { comment_id: string } | { id: string };
+
+type TemplateButton =
+  | { type: "postback"; title: string; payload: string }
+  | { type: "web_url"; title: string; url: string };
+
+async function postGraphJson<T>(
+  auth: MetaAuth,
+  path: string,
+  body: Record<string, unknown>
+): Promise<T> {
+  const response = await fetch(`${instagramGraphBase(auth)}/${path}`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${tokenOf(auth)}`,
+    },
+    body: JSON.stringify(body),
+  });
+
+  return handleResponse<T>(response);
+}
+
+async function getGraphJson<T>(url: string, accessToken: string): Promise<T> {
+  const response = await fetch(url, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+
+  return handleResponse<T>(response);
+}
+
+function resolveNextPageUrl(
+  nextUrl: string | undefined,
+  expectedOrigin: string
+): string | null {
+  if (!nextUrl) return null;
+  const parsed = new URL(nextUrl);
+  if (parsed.origin !== expectedOrigin) {
+    throw new Error("Instagram pagination URL changed origin unexpectedly");
+  }
+  return parsed.toString();
+}
+
+function postInstagramMessage(
+  auth: MetaAuth,
+  instagramAccountId: string,
+  recipient: MessageRecipient,
+  message: Record<string, unknown>
+): Promise<{ recipient_id: string; message_id: string }> {
+  return postGraphJson(auth, `${instagramAccountId}/messages`, {
+    recipient,
+    message,
+  });
+}
+
+function buttonTemplateMessage(text: string, buttons: TemplateButton[]) {
+  return {
+    attachment: {
+      type: "template",
+      payload: {
+        template_type: "button",
+        // Button template text is capped at 640 chars by Meta.
+        text: text.slice(0, 640),
+        buttons,
+      },
+    },
+  };
+}
+
 export async function sendPrivateReply(
   auth: MetaAuth,
   instagramAccountId: string,
   commentId: string,
   message: string
 ): Promise<{ recipient_id: string; message_id: string }> {
-  const accessToken = tokenOf(auth);
-  const response = await fetch(
-    `${instagramGraphBase(auth)}/${instagramAccountId}/messages`,
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${accessToken}`,
-      },
-      body: JSON.stringify({
-        recipient: { comment_id: commentId },
-        message: { text: message },
-      }),
-    }
+  return postInstagramMessage(
+    auth,
+    instagramAccountId,
+    { comment_id: commentId },
+    { text: message }
   );
-
-  return handleResponse(response);
 }
 
 /**
@@ -228,35 +286,14 @@ export async function sendPrivateReplyWithButton(
   buttonTitle: string,
   payload: string
 ): Promise<{ recipient_id: string; message_id: string }> {
-  const accessToken = tokenOf(auth);
-  const response = await fetch(
-    `${instagramGraphBase(auth)}/${instagramAccountId}/messages`,
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${accessToken}`,
-      },
-      body: JSON.stringify({
-        recipient: { comment_id: commentId },
-        message: {
-          attachment: {
-            type: "template",
-            payload: {
-              template_type: "button",
-              // Button template text is capped at 640 chars by Meta.
-              text: text.slice(0, 640),
-              buttons: [
-                { type: "postback", title: buttonTitle.slice(0, 20), payload },
-              ],
-            },
-          },
-        },
-      }),
-    }
+  return postInstagramMessage(
+    auth,
+    instagramAccountId,
+    { comment_id: commentId },
+    buttonTemplateMessage(text, [
+      { type: "postback", title: buttonTitle.slice(0, 20), payload },
+    ])
   );
-
-  return handleResponse(response);
 }
 
 /**
@@ -272,34 +309,14 @@ export async function sendDirectMessageWithButton(
   buttonTitle: string,
   payload: string
 ): Promise<{ recipient_id: string; message_id: string }> {
-  const accessToken = tokenOf(auth);
-  const response = await fetch(
-    `${instagramGraphBase(auth)}/${instagramAccountId}/messages`,
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${accessToken}`,
-      },
-      body: JSON.stringify({
-        recipient: { id: userId },
-        message: {
-          attachment: {
-            type: "template",
-            payload: {
-              template_type: "button",
-              text: text.slice(0, 640),
-              buttons: [
-                { type: "postback", title: buttonTitle.slice(0, 20), payload },
-              ],
-            },
-          },
-        },
-      }),
-    }
+  return postInstagramMessage(
+    auth,
+    instagramAccountId,
+    { id: userId },
+    buttonTemplateMessage(text, [
+      { type: "postback", title: buttonTitle.slice(0, 20), payload },
+    ])
   );
-
-  return handleResponse(response);
 }
 
 /**
@@ -373,7 +390,7 @@ export interface LinkButton {
   url: string;
 }
 
-function toWebUrlButtons(buttons: LinkButton[]) {
+function toWebUrlButtons(buttons: LinkButton[]): TemplateButton[] {
   return buttons
     .slice(0, 3)
     .map((b) => ({ type: "web_url", url: b.url, title: b.title.slice(0, 20) }));
@@ -391,32 +408,12 @@ export async function sendPrivateReplyWithLinkButton(
   text: string,
   buttons: LinkButton[]
 ): Promise<{ recipient_id: string; message_id: string }> {
-  const accessToken = tokenOf(auth);
-  const response = await fetch(
-    `${instagramGraphBase(auth)}/${instagramAccountId}/messages`,
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${accessToken}`,
-      },
-      body: JSON.stringify({
-        recipient: { comment_id: commentId },
-        message: {
-          attachment: {
-            type: "template",
-            payload: {
-              template_type: "button",
-              text: text.slice(0, 640),
-              buttons: toWebUrlButtons(buttons),
-            },
-          },
-        },
-      }),
-    }
+  return postInstagramMessage(
+    auth,
+    instagramAccountId,
+    { comment_id: commentId },
+    buttonTemplateMessage(text, toWebUrlButtons(buttons))
   );
-
-  return handleResponse(response);
 }
 
 /**
@@ -429,23 +426,12 @@ export async function sendDirectMessage(
   userId: string,
   message: string
 ): Promise<{ recipient_id: string; message_id: string }> {
-  const accessToken = tokenOf(auth);
-  const response = await fetch(
-    `${instagramGraphBase(auth)}/${instagramAccountId}/messages`,
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${accessToken}`,
-      },
-      body: JSON.stringify({
-        recipient: { id: userId },
-        message: { text: message },
-      }),
-    }
+  return postInstagramMessage(
+    auth,
+    instagramAccountId,
+    { id: userId },
+    { text: message }
   );
-
-  return handleResponse(response);
 }
 
 /**
@@ -459,32 +445,12 @@ export async function sendDirectMessageWithLinkButton(
   text: string,
   buttons: LinkButton[]
 ): Promise<{ recipient_id: string; message_id: string }> {
-  const accessToken = tokenOf(auth);
-  const response = await fetch(
-    `${instagramGraphBase(auth)}/${instagramAccountId}/messages`,
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${accessToken}`,
-      },
-      body: JSON.stringify({
-        recipient: { id: userId },
-        message: {
-          attachment: {
-            type: "template",
-            payload: {
-              template_type: "button",
-              text: text.slice(0, 640),
-              buttons: toWebUrlButtons(buttons),
-            },
-          },
-        },
-      }),
-    }
+  return postInstagramMessage(
+    auth,
+    instagramAccountId,
+    { id: userId },
+    buttonTemplateMessage(text, toWebUrlButtons(buttons))
   );
-
-  return handleResponse(response);
 }
 
 export async function sendCommentReply(
@@ -492,34 +458,7 @@ export async function sendCommentReply(
   commentId: string,
   message: string
 ): Promise<{ id: string }> {
-  const accessToken = tokenOf(auth);
-  const response = await fetch(
-    `${instagramGraphBase(auth)}/${commentId}/replies`,
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${accessToken}`,
-      },
-      body: JSON.stringify({ message }),
-    }
-  );
-
-  return handleResponse(response);
-}
-
-export async function getMediaComments(
-  auth: MetaAuth,
-  mediaId: string
-): Promise<InstagramComment[]> {
-  const accessToken = tokenOf(auth);
-  const url = new URL(`${instagramGraphBase(auth)}/${mediaId}/comments`);
-  url.searchParams.set("fields", "id,text,from,timestamp");
-  url.searchParams.set("access_token", accessToken);
-
-  const response = await fetch(url.toString());
-  const data = await handleResponse<{ data: InstagramComment[] }>(response);
-  return data.data;
+  return postGraphJson(auth, `${commentId}/replies`, { message });
 }
 
 /**
@@ -546,16 +485,14 @@ export async function getRecentMediaComments(
   first.searchParams.set("fields", "id,text,timestamp,from,replies{from}");
   first.searchParams.set("order", "reverse_chronological");
   first.searchParams.set("limit", "50");
-  first.searchParams.set("access_token", accessToken);
 
   let nextUrl: string | null = first.toString();
 
   while (nextUrl !== null && results.length < max) {
-    const response: Response = await fetch(nextUrl);
-    const page = await handleResponse<{
+    const page: {
       data: InstagramComment[];
       paging?: { next?: string };
-    }>(response);
+    } = await getGraphJson(nextUrl, accessToken);
     const data = page.data ?? [];
     results.push(...data);
 
@@ -563,7 +500,7 @@ export async function getRecentMediaComments(
     // is nothing older worth fetching.
     const oldest = data[data.length - 1];
     if (oldest?.timestamp && Date.parse(oldest.timestamp) < sinceMs) break;
-    nextUrl = page.paging?.next ?? null;
+    nextUrl = resolveNextPageUrl(page.paging?.next, first.origin);
   }
 
   return results
@@ -693,14 +630,12 @@ export async function getConversationMessages(
   auth: MetaAuth,
   conversationId: string
 ): Promise<InstagramMessage[]> {
-  const accessToken = tokenOf(auth);
   const url = new URL(`${instagramGraphBase(auth)}/${conversationId}`);
   url.searchParams.set("fields", "messages{id,created_time,from,to,message}");
-  url.searchParams.set("access_token", accessToken);
 
-  const response = await fetch(url.toString());
-  const data = await handleResponse<{ messages?: { data: InstagramMessage[] } }>(
-    response
+  const data = await getGraphJson<{ messages?: { data: InstagramMessage[] } }>(
+    url.toString(),
+    tokenOf(auth)
   );
   return data.messages?.data ?? [];
 }
@@ -714,9 +649,9 @@ export async function getAssignedInstagramAccounts(
 ): Promise<{ id: string; username?: string }[]> {
   const url = new URL(`${facebookGraphBase()}/me/assigned_instagram_accounts`);
   url.searchParams.set("fields", "id,username");
-  url.searchParams.set("access_token", accessToken);
-  const data = await handleResponse<{ data?: { id: string; username?: string }[] }>(
-    await fetch(url.toString())
+  const data = await getGraphJson<{ data?: { id: string; username?: string }[] }>(
+    url.toString(),
+    accessToken
   );
   const accounts = data.data ?? [];
   if (!accounts.length) {
@@ -742,7 +677,6 @@ export async function getUserInfo(
   auth: MetaAuth,
   igUserId?: string
 ): Promise<InstagramUser> {
-  const accessToken = tokenOf(auth);
   const node = instagramNode(auth, igUserId);
   const url = new URL(`${instagramGraphBase(auth)}/${node}`);
   url.searchParams.set(
@@ -751,10 +685,8 @@ export async function getUserInfo(
       ? "id,username,name,profile_picture_url,followers_count"
       : "id,user_id,username,name,profile_picture_url,followers_count"
   );
-  url.searchParams.set("access_token", accessToken);
 
-  const response = await fetch(url.toString());
-  const user = await handleResponse<InstagramUser>(response);
+  const user = await getGraphJson<InstagramUser>(url.toString(), tokenOf(auth));
   // On graph.facebook.com `id` already is the professional account ID, and
   // there is no user_id field to ask for.
   return isUnified(auth) ? { ...user, user_id: user.id } : user;
@@ -771,15 +703,15 @@ export async function getUserMedia(
   limit = 25,
   igUserId?: string
 ): Promise<InstagramMedia[]> {
-  const accessToken = tokenOf(auth);
   const node = instagramNode(auth, igUserId);
   const url = new URL(`${instagramGraphBase(auth)}/${node}/media`);
   url.searchParams.set("fields", MEDIA_FIELDS);
   url.searchParams.set("limit", limit.toString());
-  url.searchParams.set("access_token", accessToken);
 
-  const response = await fetch(url.toString());
-  const data = await handleResponse<{ data: InstagramMedia[] }>(response);
+  const data = await getGraphJson<{ data: InstagramMedia[] }>(
+    url.toString(),
+    tokenOf(auth)
+  );
   return data.data;
 }
 
@@ -801,18 +733,16 @@ export async function getAllUserMedia(
   const first = new URL(`${instagramGraphBase(auth)}/${node}/media`);
   first.searchParams.set("fields", MEDIA_FIELDS);
   first.searchParams.set("limit", String(Math.min(MEDIA_PAGE_SIZE, max)));
-  first.searchParams.set("access_token", accessToken);
 
   let nextUrl: string | null = first.toString();
 
   while (nextUrl !== null && results.length < max) {
-    const response: Response = await fetch(nextUrl);
-    const page = await handleResponse<{
+    const page: {
       data: InstagramMedia[];
       paging?: { next?: string };
-    }>(response);
+    } = await getGraphJson(nextUrl, accessToken);
     results.push(...page.data);
-    nextUrl = page.paging?.next ?? null;
+    nextUrl = resolveNextPageUrl(page.paging?.next, first.origin);
   }
 
   return results.slice(0, max);
@@ -831,15 +761,12 @@ export async function getMediaInsights(
   mediaId: string,
   metrics: string[]
 ): Promise<InstagramMediaInsights> {
-  const accessToken = tokenOf(auth);
   const url = new URL(`${instagramGraphBase(auth)}/${mediaId}/insights`);
   url.searchParams.set("metric", metrics.join(","));
-  url.searchParams.set("access_token", accessToken);
 
-  const response = await fetch(url.toString());
-  const data = await handleResponse<{
+  const data = await getGraphJson<{
     data: Array<{ name: string; values: Array<{ value: number }> }>;
-  }>(response);
+  }>(url.toString(), tokenOf(auth));
 
   const result: InstagramMediaInsights = {};
   for (const entry of data.data) {
@@ -888,16 +815,14 @@ export async function getFollowerCountSeries(
   url.searchParams.set("period", "day");
   url.searchParams.set("since", String(since));
   url.searchParams.set("until", String(until));
-  url.searchParams.set("access_token", accessToken);
 
   try {
-    const response = await fetch(url.toString());
-    const data = await handleResponse<{
+    const data = await getGraphJson<{
       data: Array<{
         name: string;
         values: Array<{ value: number; end_time?: string }>;
       }>;
-    }>(response);
+    }>(url.toString(), accessToken);
 
     const metric = data.data.find((d) => d.name === "follower_count");
     if (!metric?.values?.length) return null;
@@ -960,22 +885,9 @@ export async function subscribeInstagramAccountToWebhooks(
   instagramAccountId: string,
   auth: MetaAuth
 ): Promise<{ success: boolean }> {
-  const accessToken = tokenOf(auth);
-  const response = await fetch(
-    `${instagramGraphBase(auth)}/${instagramAccountId}/subscribed_apps`,
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${accessToken}`,
-      },
-      body: JSON.stringify({
-        subscribed_fields: ["comments", "messages"],
-      }),
-    }
-  );
-
-  return handleResponse(response);
+  return postGraphJson(auth, `${instagramAccountId}/subscribed_apps`, {
+    subscribed_fields: ["comments", "messages"],
+  });
 }
 
 /**

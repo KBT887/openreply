@@ -27,7 +27,7 @@ function createPrismaClient() {
   });
 }
 
-export function getPrisma(): PrismaClient {
+function getPrisma(): PrismaClient {
   if (!globalForPrisma.prisma) {
     globalForPrisma.prisma = createPrismaClient();
   }

@@ -35,9 +35,21 @@ export async function GET(request: NextRequest) {
     ? { instagramAccountId: selectedAccountId }
     : {};
 
+  const dailyWindows = Array.from({ length: 7 }, (_, idx) => {
+    const offset = 6 - idx;
+    const dayStart = new Date(todayStart);
+    dayStart.setDate(dayStart.getDate() - offset);
+    const dayEnd = new Date(dayStart);
+    dayEnd.setDate(dayEnd.getDate() + 1);
+    return {
+      date: dayStart.toLocaleDateString("en-US", { weekday: "short" }),
+      dayStart,
+      dayEnd,
+    };
+  });
+
   const [
     workspace,
-    instagramAccount,
     instagramAccounts,
     totalAutomations,
     activeAutomations,
@@ -52,24 +64,13 @@ export async function GET(request: NextRequest) {
     recentLogs,
     user,
     contactRows,
+    dailyDMs,
   ] = await Promise.all([
     prisma.workspace.findUnique({
       where: { id: workspaceId },
       select: {
         name: true,
         dmsSentThisPeriod: true,
-      },
-    }),
-    prisma.instagramAccount.findFirst({
-      where: { workspaceId },
-      orderBy: { connectedAt: "desc" },
-      select: {
-        id: true,
-        username: true,
-        instagramId: true,
-        provider: true,
-        tokenExpiresAt: true,
-        webhookSubscribed: true,
       },
     }),
     prisma.instagramAccount.findMany({
@@ -155,29 +156,32 @@ export async function GET(request: NextRequest) {
       distinct: ["commenterId"],
       select: { commenterId: true },
     }),
+    Promise.all(
+      dailyWindows.map(async ({ date, dayStart, dayEnd }) => ({
+        date,
+        count: await prisma.dmLog.count({
+          where: {
+            workspaceId,
+            status: "SENT",
+            createdAt: { gte: dayStart, lt: dayEnd },
+            ...accountFilter,
+          },
+        }),
+      }))
+    ),
   ]);
 
-  const dailyDMs: { date: string; count: number }[] = [];
-  for (let i = 6; i >= 0; i--) {
-    const dayStart = new Date(todayStart);
-    dayStart.setDate(dayStart.getDate() - i);
-    const dayEnd = new Date(dayStart);
-    dayEnd.setDate(dayEnd.getDate() + 1);
-
-    const count = await prisma.dmLog.count({
-      where: {
-        workspaceId,
-        status: "SENT",
-        createdAt: { gte: dayStart, lt: dayEnd },
-        ...accountFilter,
-      },
-    });
-
-    dailyDMs.push({
-      date: dayStart.toLocaleDateString("en-US", { weekday: "short" }),
-      count,
-    });
-  }
+  const firstAccount = instagramAccounts[0];
+  const instagramAccount = firstAccount
+    ? {
+        id: firstAccount.id,
+        username: firstAccount.username,
+        instagramId: firstAccount.instagramId,
+        provider: firstAccount.provider,
+        tokenExpiresAt: firstAccount.tokenExpiresAt,
+        webhookSubscribed: firstAccount.webhookSubscribed,
+      }
+    : null;
 
   const clicksThisMonth = countUniqueClicks(clickRowsThisMonth);
   const totalClicks = countUniqueClicks(allClickRows);

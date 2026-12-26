@@ -7,33 +7,63 @@
  * as stale (still shown, but the caller should revalidate).
  */
 
+import { useSyncExternalStore } from "react";
+
 interface Entry<T> {
   data: T;
   ts: number;
 }
 
-export function readCache<T>(
-  key: string,
-  maxAgeMs: number
-): { data: T | null; stale: boolean } {
-  if (typeof window === "undefined") return { data: null, stale: true };
+const snapshotCache = new Map<string, { raw: string; data: unknown }>();
+const listeners = new Set<() => void>();
+
+function subscribeCache(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+function readSnapshot<T>(key: string | null): T | null {
+  if (!key || typeof window === "undefined") return null;
   try {
     const raw = window.sessionStorage.getItem(key);
-    if (!raw) return { data: null, stale: true };
+    if (!raw) {
+      snapshotCache.delete(key);
+      return null;
+    }
+    const memo = snapshotCache.get(key);
+    if (memo && memo.raw === raw) {
+      return memo.data as T;
+    }
     const entry = JSON.parse(raw) as Entry<T>;
-    return { data: entry.data, stale: Date.now() - entry.ts > maxAgeMs };
+    const data = entry.data ?? null;
+    snapshotCache.set(key, { raw, data });
+    return data;
   } catch {
-    return { data: null, stale: true };
+    return null;
   }
+}
+
+function getServerSnapshot(): null {
+  return null;
+}
+
+export function useCachedData<T>(key: string | null): T | null {
+  return useSyncExternalStore(
+    subscribeCache,
+    () => readSnapshot<T>(key),
+    getServerSnapshot
+  );
 }
 
 export function writeCache<T>(key: string, data: T): void {
   if (typeof window === "undefined") return;
   try {
-    window.sessionStorage.setItem(
-      key,
-      JSON.stringify({ data, ts: Date.now() })
-    );
+    const raw = JSON.stringify({ data, ts: Date.now() });
+    window.sessionStorage.setItem(key, raw);
+    snapshotCache.set(key, { raw, data });
+    for (const listener of listeners) listener();
   } catch {
     // Storage full or unavailable — caching is best-effort.
   }
