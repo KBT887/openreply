@@ -5,6 +5,7 @@ import {
   hashClickIp,
   parseRecipientToken,
 } from "@/lib/tracking/server";
+import { isSafeHttpUrl } from "@/lib/validation/url";
 
 type RedirectRouteProps = {
   params: Promise<{ slug: string }>;
@@ -29,6 +30,13 @@ export async function GET(request: NextRequest, { params }: RedirectRouteProps) 
 
   if (!trackedLink) {
     return NextResponse.redirect(new URL("/", request.url), { status: 302 });
+  }
+
+  if (!isSafeHttpUrl(trackedLink.destinationUrl)) {
+    return NextResponse.json(
+      { success: false, error: "Invalid redirect destination" },
+      { status: 400 }
+    );
   }
 
   await prisma.linkClick.create({

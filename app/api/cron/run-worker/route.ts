@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { Queue } from "bullmq";
+import { verifyCronRequest } from "@/lib/auth/cron";
 import { createDMWorker } from "@/lib/queue/dm-worker";
 import { getRedisConnection } from "@/lib/queue/client";
 import { recordWorkerHeartbeat } from "@/lib/ops/worker-health";
@@ -83,15 +84,8 @@ async function pollIfDue(): Promise<boolean> {
 }
 
 export async function GET(request: NextRequest) {
-  const authHeader = request.headers.get("authorization");
-  const cronSecret = process.env.CRON_SECRET || process.env.NEXTAUTH_SECRET;
-
-  if (authHeader !== `Bearer ${cronSecret}`) {
-    return NextResponse.json(
-      { success: false, error: "Unauthorized" },
-      { status: 401 }
-    );
-  }
+  const authError = verifyCronRequest(request);
+  if (authError) return authError;
 
   // Without Redis, ioredis would retry until the function times out. Answer fast instead.
   if (!process.env.REDIS_URL) {
